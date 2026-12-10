@@ -59,11 +59,11 @@ $0.002.
 - **Windows 10 or 11**, signed in. The PC must be awake: see [Limits](#limits).
 - **Python 3.9 or later**, from python.org or `winget install Python.Python.3.12` (it needs `pythonw.exe`; nothing to
   `pip install`).
-- **Claude Code 2.1.295 or later.** Messages between sessions on Windows need 2.1.234; from 2.1.295 the hook of the
-  relay can stop the message when the hook itself fails (see [Security](#security)). The earlier version of this
-  tool ran daily with 2.1.327 to 2.1.339, in the terminal and in the VS Code extension. This one was checked against
-  those chats, its message was tried on terminal chats of 2.1.327, in Opus 5.5 and Sonnet 5.5, and its relay's hook
-  on 2.1.341.
+- **Claude Code 2.1.295 or later.** From that version the hook of the relay can stop the message when the hook
+  itself fails (see [Security](#security)); with an older one the tool sends nothing, and `doctor` says why. The
+  earlier version of this tool ran daily with 2.1.327 to 2.1.339, in the terminal and in the VS Code extension. This
+  one was checked against those chats, its message was tried on terminal chats of 2.1.327, in Opus 5.5 and Sonnet
+  5.5, and its relay's hook on 2.1.341.
 - **A one-hour prompt cache.** Claude Code asks for it by default only on a Claude subscription, within the plan's
   included usage. With an API key, on extra usage or through a cloud provider the default is a 5-minute cache, and a
   message every hour cannot keep that warm: the tool sees which cache each chat writes and sends nothing to those.
@@ -264,6 +264,13 @@ so.
   alone until you act in it. See [messages between sessions](https://code.claude.com/docs/en/cross-session-messaging).
 - **Compared with starting fresh**: returning to a very large chat, warm or not, means every later call reads that
   large context. Keeping it warm removes the rewrite, not that.
+- **The relay does not load your `settings.json`.** A proxy, a certificate, a provider or an `apiKeyHelper` that
+  you set there, and not as environment variables of your account, does not reach it, and its relays fail
+  (`FAILED` lines in the log).
+- **`doctor` reads your user settings only.** An `idleCompaction` or a `crossSessionInbound` that a managed policy
+  or a project's settings set is not seen.
+- **One Windows account per PC was tried.** The two task names are the same for every account, so a second account
+  installing it on the same PC may be refused.
 - **With a regional format whose calendar is not the Gregorian one** (Thai, Persian, Arabic of Saudi Arabia) the
   icon's tooltip always says `today 0 messages`, and the lines the tray writes in the log carry that calendar's
   year. Sending and the list are not affected.
@@ -281,6 +288,8 @@ sending**, not send blindly, and say so:
 | How a message and its answer are stored | The answer is not recognised and that chat is left alone | Its row: `left alone: its answer to the message was not recognised`; the log |
 | Messages between sessions | The relay fails; it is tried twice per idle spell | Its row: `the relay failed 2 times`; `FAILED` lines in the log |
 | The relay's own hook (it cannot start, it crashes) | The relay sends nothing; it is tried twice per idle spell | The same row; the `FAILED` line holds `hook error` |
+| Claude Code is older than 2.1.295, or does not tell its version | The relay is not started: nothing is sent | The same row; the `FAILED` line names the version; `doctor` |
+| The result of a delivered message | It counts as sent, once; the chat's answer is judged as ever | `result not recognised` in its `sent` line of the log |
 | The scheduled task stops | Nothing is sent | A warning in the list, and `doctor` |
 
 It cannot notice everything: if a change made every open chat look closed with no trace of its process, the list
@@ -305,7 +314,7 @@ list, run `python keep_warm.py doctor`, and read the log (`Open log` in the list
   (up to 200 characters of what the relay printed); the state file also keeps the titles of your open chats, for the
   list.
 - **Sends:** nothing over the network by itself. The message goes to your own chat through a short headless
-  `claude -p` on your machine, which uses your Claude Code login like any other session. It is started with the
+  `claude -p` on your machine, which uses your Claude Code login (see [Security](#security)). It is started with the
   `CLAUDE*` variables your account has (a login token, a provider), read from the account itself, not with those of
   a chat it may have been started from. A hook pins that call to the exact address and text chosen by the script,
   and denies it every other tool.
@@ -320,21 +329,30 @@ What installing this means on your machine, in one place:
   else that can write here. Read what you pull, and keep the folder where only you can write.
 - **It starts Claude Code by itself.** Each message is delivered by a headless `claude -p` (Haiku) under your
   login. That relay runs in `bypassPermissions` mode when the chat it writes to is in that mode (Claude Code holds
-  a message whose sender is in another permission class), and in `auto` mode otherwise. In both it gets three tools
-  only (`SendMessage`, `ListAgents`, `ToolSearch`), no MCP tools, not your user settings or hooks, and a hook of
-  its own that rewrites its one `SendMessage` call to the address and the text the script chose and denies anything
-  else. The hook is started directly, with no shell in between, and marked to block the call when the hook itself
-  fails. That needs Claude Code 2.1.295: with an older one a hook that failed would let the relay model's own copy
-  of the message through, which is why `doctor` flags an older version.
-- **Which chats it writes to.** Only chats open on this machine, found through Claude Code's session files: the
-  address is always a local one. By default that is every chat of 150k tokens or more (`auto`), not only the ones
-  you picked: switch a chat off, or raise `min_context`, to have fewer. The text is always the one shown at the
-  top of this page. Nothing from your transcripts is sent anywhere, the relay included.
+  a message whose sender is in another permission class), and in `auto` mode otherwise. In both, its built-in tools
+  are cut down to the three that messaging takes (`SendMessage`, `ListAgents`, `ToolSearch`), your MCP servers and
+  their tools are left out, your user settings and hooks are not loaded, and a hook of its own rewrites its one
+  `SendMessage` call to the address and the text the script chose and denies every other tool. The hook is started
+  directly, with no shell in between, and marked to block the call when the hook itself fails. That takes Claude
+  Code 2.1.295: with an older one the relay is not started at all. What the tool cannot see is a policy of your
+  organization that switches off the hooks it did not deploy itself: the relay's hook would then never run, and the
+  message would be the relay model's own copy of the text (not tried).
+- **It may be billed apart.** For a headless run like the relay, Claude Code uses an `ANTHROPIC_API_KEY` set for
+  your account before your subscription: the relay (about $0.002 a message) is then charged to that key.
+- **Which chats it writes to.** Only chats open on this machine: the address comes from the session file of a chat
+  whose process is running, and Claude Code itself delivers only to an inbox that a running session of yours has
+  registered. By default that is every chat of 150k tokens or more (`auto`), not only the ones you picked: switch a
+  chat off, or raise `min_context`, to have fewer. The text is the one shown at the top of this page, pinned by the
+  hook. Nothing from your transcripts is sent anywhere, the relay included.
 - **What it trusts.** The files in its state folder: the switch, your choices, `config.json` (which can name the
   program the relay runs) and the text file the hook reads the message from. Whoever can write there can switch
   chats on, make the tool run another program or change the message. By default the folder is in your user
   profile; if you move it with `CLAUDE_KEEP_WARM_HOME`, move it to a folder only you can write to, never a shared
-  one.
+  one. The relay model also reads, as instructions it may follow but that cannot change what the hook lets
+  through, any `CLAUDE.md` in the folders above the state folder.
+- **Which commands to allow.** If you let chats run this script without asking, allow the two exact commands of
+  [the section above](#optional-asking-a-chat-to-keep-itself-warm) and nothing wider. The options that name other
+  files or change the timing are refused outside the tests for that reason.
 - **What it cannot decide.** A chat answers a message from another session as it sees fit. The tool reads every
   answer and leaves a chat alone as soon as one used a tool or went wrong (see
   [When a chat gets a message](#when-a-chat-gets-a-message)), but it sees that after the fact.
@@ -352,9 +370,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_powershell.ps1  #
 
 Both work on files of their own in a temporary folder, and the relay is replaced: no chat gets a message. What they
 do touch of yours, reading only: the `doctor` cases run your installed `claude --version` (no session, no model
-call), one case reads your account's environment variables, and the PowerShell tests look at the tool's own switch
-file and scheduled task when it is installed. With `-LiveChat <id>` the PowerShell tests also read your open
-sessions, to switch that chat off and on in a temporary choices file.
+call); several cases read your account's environment variables and look for Claude Code among your VS Code
+extensions; and the PowerShell tests look at the tool's own switch file and scheduled task when it is installed.
+With `-LiveChat <id>` the PowerShell tests also read your open sessions, to switch that chat off and on in a
+temporary choices file.
 
 ## Other systems
 

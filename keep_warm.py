@@ -313,8 +313,8 @@ def account_env():
 
 def clean_env():
     """The environment for a `claude` this script starts: that of a process started by Task Scheduler, not that of a
-    child of whatever Claude Code session started us (a process that inherits a session's variables is not
-    registered as a session of its own). Every CLAUDE* variable and AI_AGENT of this process goes, a session's marks
+    child of whatever Claude Code session started us (a process that inherits a session's variables may not be
+    saved or listed as a session of its own). Every CLAUDE* variable and AI_AGENT of this process goes, a session's marks
     among them. In their place come the ones the account itself has, with the account's values (a login token, a
     provider, a proxy certificate: the user's set-up), and this process's own two in KEPT_ENV. Where Claude Code
     keeps its files is never the account's to say: the relay must look where this script has just read the chats
@@ -667,7 +667,7 @@ class Chat:
         # about to open another): a chat waiting for its background agents, workflows or commands, not one in the
         # middle of a turn (a foreground agent), which a message would only join as a queued_command.
         self.turn_ended = False
-        self.compactions = []         # epochs of the compactions Claude Code made (idle ones: ~55 min after a call)
+        self.compactions = []         # epochs of the compactions Claude Code made (idle ones: seen ~55 min after a call)
         unclaimed = list(self.sends)
         last_assistant, keep_alive_turn, human_turn, ai_title = None, False, False, None
         ended, opened_after = False, False
@@ -858,8 +858,8 @@ class Chat:
 
     def compacted_between(self, start, end):
         """Whether Claude Code compacted the conversation between these epochs. With idle compaction on (its default),
-        Claude Code compacts a long chat by itself ~55 min after its last call; the next call then writes the compacted
-        conversation, which is not a cache that had expired."""
+        Claude Code compacts a long chat by itself (seen ~55 min after its last call); the next call then writes the
+        compacted conversation, which is not a cache that had expired."""
         return any(start <= t <= end for t in self.compactions)
 
 
@@ -2014,7 +2014,7 @@ def command_chat(args):
         own = next((chat for reg, chat in chats if reg.get("sessionId") == caller), None)
         if own is None:
             # Not among the open chats: its session file or its transcript is not there. A chat started from inside
-            # another chat inherits that chat's CLAUDE_CODE_* variables and writes neither.
+            # another chat inherits that chat's CLAUDE_CODE_* variables and may write neither.
             print(f"chat {action}: this chat is not among the open chats (no session file or no transcript for "
                   f"{short(caller)}); nothing changed")
             return 3
@@ -2162,7 +2162,8 @@ def doctor_checks(args):
             add("ok", '"idleCompaction": false in Claude Code\'s settings')
         else:
             add("problem", f'add "idleCompaction": false to {settings_file}: otherwise Claude Code compacts a long chat '
-                           "by itself about 55 minutes after its last call, and only the summary is kept warm")
+                           "left alone by itself before the keep-alive message is due (it was seen some 55 minutes "
+                           "after the last call), and only the summary is kept warm")
         if settings.get("crossSessionInbound") in ("hold", "refuse"):
             add("problem", f'"crossSessionInbound": "{settings["crossSessionInbound"]}" in {settings_file}: messages '
                            "from other sessions are held or refused, the keep-alive among them")
