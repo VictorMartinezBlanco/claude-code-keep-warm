@@ -266,8 +266,8 @@ so.
 - **Compared with starting fresh**: returning to a very large chat, warm or not, means every later call reads that
   large context. Keeping it warm removes the rewrite, not that.
 - **The relay does not load your `settings.json`.** A proxy, a certificate, a provider or an `apiKeyHelper` that
-  you set there, and not as environment variables of your account, does not reach it, and its relays fail
-  (`FAILED` lines in the log).
+  you set there, and not as environment variables of your account, does not reach it: the relay runs without them,
+  and fails when it cannot do without (`FAILED` lines in the log).
 - **`doctor` reads your user settings only.** An `idleCompaction` or a `crossSessionInbound` that a managed policy
   or a project's settings set is not seen.
 - **One Windows account per PC was tried.** The two task names are the same for every account, so a second account
@@ -318,7 +318,7 @@ list, run `python keep_warm.py doctor`, and read the log (`Open log` in the list
   `claude -p` on your machine, which uses your Claude Code login (see [Security](#security)). It is started with the
   `CLAUDE*` variables your account has (a login token, a provider), read from the account itself, not with those of
   a chat it may have been started from. A hook pins that call to the exact address and text chosen by the script,
-  and denies it every other tool.
+  and denies the relay any tool but the three that messaging takes.
 
 ## Security
 
@@ -333,11 +333,11 @@ What installing this means on your machine, in one place:
   a message whose sender is in another permission class), and in `auto` mode otherwise. In both, its built-in tools
   are cut down to the three that messaging takes (`SendMessage`, `ListAgents`, `ToolSearch`), your MCP servers and
   their tools are left out, your user settings and hooks are not loaded, and a hook of its own rewrites its one
-  `SendMessage` call to the address and the text the script chose and denies every other tool. The hook is started
-  directly, with no shell in between, and marked to block the call when the hook itself fails. That takes Claude
-  Code 2.1.295: with an older one the relay is not started at all. What the tool cannot see is a policy of your
-  organization that switches off the hooks it did not deploy itself: the relay's hook would then never run, and the
-  message would be the relay model's own copy of the text (not tried).
+  `SendMessage` call to the address and the text the script chose and denies any tool but those three. The hook is
+  started directly, with no shell in between, and marked to block the call when the hook itself fails. That takes
+  Claude Code 2.1.295: with an older one the relay is not started at all. What the tool cannot see is a policy of
+  your organization that switches off the hooks it did not deploy itself: the relay's hook would then never run,
+  and the message would be the relay model's own copy of the text (not tried).
 - **It may be billed apart.** For a headless run like the relay, Claude Code uses an `ANTHROPIC_API_KEY` set for
   your account before your subscription: the relay (about $0.002 a message) is then charged to that key.
 - **Which chats it writes to.** Only chats open on this machine: the address comes from the session file of a chat
@@ -350,7 +350,8 @@ What installing this means on your machine, in one place:
   chats on, make the tool run another program or change the message. By default the folder is in your user
   profile; if you move it with `CLAUDE_KEEP_WARM_HOME`, move it to a folder only you can write to, never a shared
   one. The relay model also reads, as instructions it may follow but that cannot change what the hook lets
-  through, any `CLAUDE.md` in the folders above the state folder.
+  through, any `CLAUDE.md` or rules file of Claude Code in the folders above the state folder (your user folder,
+  by default).
 - **Which commands to allow.** If you let chats run this script without asking, allow the two exact commands of
   [the section above](#optional-asking-a-chat-to-keep-itself-warm) and nothing wider. The options that name other
   files or change the timing are refused outside the tests for that reason.

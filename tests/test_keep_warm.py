@@ -898,8 +898,10 @@ class Commands(CommandsBase):
         self.assertEqual(list(k.read_choices(self.args.choices_file, strict=True)), [self.sid])
 
     def test_the_other_switch_file_is_refused_outside_the_tests(self):
-        # Only the switch file differs from the real ones: refused before any state is read or written.
+        # Only the switch file differs from the real ones: refused before any state is read or written. (Both
+        # folders are moved here all the same: a check that failed to refuse would still find no chat of the tester's.)
         e = {kk: v for kk, v in os.environ.items() if kk not in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_KEEP_WARM_TEST")}
+        e.update(CLAUDE_CONFIG_DIR=str(self.tmp / "no claude"), CLAUDE_KEEP_WARM_HOME=str(self.tmp / "own"))
         p = subprocess.run([sys.executable, str(ROOT / "keep_warm.py"), "chat", "off", "abcdef12", "--switch-file",
                             self.args.switch_file, "--config-file", self.args.config_file], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", env=e, timeout=60)
@@ -1074,6 +1076,18 @@ class Commands(CommandsBase):
         p = self.cli("chat", "on", "ffffffff")
         self.assertEqual(p.returncode, 1)
         self.assertIn("no open chat", p.stdout)
+        p = self.cli("chat", "on", "ffffffff-1111-2222-3333-444444444444")
+        self.assertIn("no open chat has the id ffffffff", p.stdout)
+        self.assertNotIn("1111", p.stdout)  # its first characters only: the tray keeps this line in the log
+
+    def test_chat_refuses_a_session_whose_messaging_address_is_not_a_text(self):
+        f = self.tmp / "sessions" / f"{os.getpid()}.json"
+        reg = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps(dict(reg, messagingSocketPath=5)), encoding="utf-8")
+        p = self.cli("chat", "off", "abcdef12")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("it cannot get messages", p.stdout)
+        self.assertFalse(Path(self.args.choices_file).exists())
 
     def test_chat_without_id_outside_a_chat(self):
         self.assertEqual(self.cli("chat", "on").returncode, 2)
@@ -2525,6 +2539,11 @@ class Config(Base):
             raise FileNotFoundError("claude.exe")
         with mock.patch.object(subprocess, "run", missing):
             self.assertIsNone(k.claude_version("claude.exe"))
+
+        def slow(*a, **kw):
+            raise subprocess.TimeoutExpired("claude.exe", 30)
+        with mock.patch.object(subprocess, "run", slow):
+            self.assertIsNone(k.claude_version("claude.exe"))  # no version told: the relay then sends nothing
         seen = {}
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "x", "CLAUDE_CONFIG_DIR": "D:\\claude", "PATH": "p"},
                              clear=True), mock.patch.object(k, "account_env", lambda: {}), \
@@ -2691,6 +2710,16 @@ class Doctor(CommandsBase):
         self.assertIn("1 session file(s) cannot be read or matched to their process",
                       " | ".join(t for level, t in checks if level == "problem"))
         self.assertIn("2 session file(s): 1 open now", " | ".join(t for _, t in checks))
+
+    def test_an_open_chat_whose_messaging_address_is_not_a_text(self):
+        f = self.tmp / "sessions" / f"{os.getpid()}.json"
+        reg = json.loads(f.read_text(encoding="utf-8"))
+        for odd in (5, ["pipe"], {"path": "x"}):
+            f.write_text(json.dumps(dict(reg, messagingSocketPath=odd)), encoding="utf-8")
+            checks = self.checks()
+            self.assertIn("1 open chat(s) have no messaging address",
+                          " | ".join(t for level, t in checks if level == "problem"), odd)
+            self.assertIn("of them 0 chat(s) of VS Code or the terminal", " | ".join(t for _, t in checks), odd)
 
     def test_an_open_chat_without_a_messaging_address(self):
         f = self.tmp / "sessions" / f"{os.getpid()}.json"
