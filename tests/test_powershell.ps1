@@ -241,6 +241,31 @@ if ($python) {
     try { Find-Python '' @(@((Join-Path $tmp 'nope.exe')), @((Join-Path $bare 'python.exe'))) | Out-Null } catch { $message = $_.Exception.Message }
     Ok 'Find-Python: with none usable it fails, saying what each one lacked' ($message -like '*started no Python*' -and $message -like '*has no pythonw.exe next to it*' -and $message -like '*-Python*')
 } else { 'SKIP the Python cases: no usable Python found' }
+# The arguments the tray hands to keep_warm.py: each one quoted so that the program reads back the very value,
+# whatever quotes and backslashes it holds, and never a second argument out of one.
+Invoke-Expression (Get-Function $Tray 'ConvertTo-Argument')
+Ok 'argument: a plain value is only quoted' ((ConvertTo-Argument 'chat') -ceq '"chat"')
+Ok 'argument: backslashes inside a path stay single' ((ConvertTo-Argument 'C:\my tools\keep_warm.py') -ceq '"C:\my tools\keep_warm.py"')
+Ok 'argument: a backslash at the end is doubled, so the closing quote still closes' ((ConvertTo-Argument 'C:\dir\') -ceq '"C:\dir\\"')
+Ok 'argument: a quote gets a backslash' ((ConvertTo-Argument 'a"b') -ceq '"a\"b"')
+Ok 'argument: backslashes before a quote are doubled first' ((ConvertTo-Argument 'a\"b') -ceq '"a\\\"b"')
+Ok 'argument: an empty value is still an argument' ((ConvertTo-Argument '') -ceq '""')
+if ($python) {
+    # Round trip through a real program: what Python finds in sys.argv is what went in.
+    $values = @('plain', 'two words', 'C:\dir with space\', 'a"b', 'a\"b', 'ends\\', 'x\" --state-file "C:\y', '"', '\')
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $python
+    $psi.Arguments = (@('-c', 'import sys, json; print(json.dumps(sys.argv[1:]))') + $values | ForEach-Object { ConvertTo-Argument $_ }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $p = [Diagnostics.Process]::Start($psi)
+    $text = $p.StandardOutput.ReadToEnd()
+    $p.WaitForExit()
+    $back = ConvertFrom-Json $text
+    $same = ($back.Count -eq $values.Count) -and -not @(0..($values.Count - 1) | Where-Object { [string]$back[$_] -cne $values[$_] }).Count
+    Ok 'arguments: every value comes back from a program as it went in, one argument each' $same
+}
 Ok 'Get-PythonPath: a launcher that does not exist gives nothing' ((Get-PythonPath (Join-Path $tmp 'nope.exe') @()) -eq '')
 $message = ''
 try { Find-Python (Join-Path $tmp 'nope\python.exe') | Out-Null } catch { $message = $_.Exception.Message }

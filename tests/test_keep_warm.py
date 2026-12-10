@@ -2177,6 +2177,22 @@ class FormatChanges(Base):
         # Open, for all this run can tell: their choices are not counted as those of closed chats.
         self.assertEqual(self.run_.unread, {odd, unit})
 
+    def test_a_session_file_whose_id_is_not_an_id_is_not_taken_for_a_chat(self):
+        # The id goes into a file pattern and into the command line the tray builds: only what an id can hold counts.
+        good = self.with_transcript(self.session("1"))
+        bad = ("*", "../p/" + good, 'x" --state-file "y', "a b", "", "x" * 65, "caf" + chr(233))
+        for n, sid in enumerate(bad, start=2):
+            self.session(str(n), sessionId=sid)
+        rows, warning = self.listed()
+        self.assertEqual(rows, [good])  # "*" would have found the transcript of the chat above, and been listed
+        self.assertEqual(self.run_.unverified, len(bad))
+        self.assertIn(f"{len(bad)} open session(s) cannot be matched to their process", warning)
+        self.assertEqual(self.run_.unread, set())  # and no choice is kept under such a name
+        for sid in ("abcdef12-0000-0000-0000-000000000001", "s1-0000", "a_b", "x" * 64):
+            self.assertEqual(k.session_id({"sessionId": sid}), sid)
+        for reg in ({}, {"sessionId": None}, {"sessionId": 7}, {"sessionId": ["a"]}):
+            self.assertIsNone(k.session_id(reg))
+
     def test_new_chats_in_a_new_format_are_said_also_while_older_chats_are_still_listed(self):
         # Right after an update of Claude Code: the chats opened before it are read as ever, the new ones are not.
         old = self.with_transcript(self.session("1"))
@@ -2544,6 +2560,14 @@ class Doctor(CommandsBase):
         (self.tmp / "sessions" / "odd.json").write_text(json.dumps(odd), encoding="utf-8")
         (self.tmp / "sessions" / "bad.json").write_text("{broken", encoding="utf-8")
         self.assertIn("2 session file(s) cannot be read or matched to their process", self.problems())
+
+    def test_a_session_file_whose_id_is_not_an_id_is_a_problem(self):
+        reg = json.loads((self.tmp / "sessions" / f"{os.getpid()}.json").read_text(encoding="utf-8"))
+        (self.tmp / "sessions" / "star.json").write_text(json.dumps(dict(reg, sessionId="*")), encoding="utf-8")
+        checks = self.checks()
+        self.assertIn("1 session file(s) cannot be read or matched to their process",
+                      " | ".join(t for level, t in checks if level == "problem"))
+        self.assertIn("2 session file(s): 1 open now", " | ".join(t for _, t in checks))
 
     def test_an_open_chat_without_a_messaging_address(self):
         f = self.tmp / "sessions" / f"{os.getpid()}.json"

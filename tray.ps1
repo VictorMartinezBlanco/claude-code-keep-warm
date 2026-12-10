@@ -72,11 +72,19 @@ function Find-Python {
 }
 $Python = Find-Python
 
+# One argument of a command line, quoted by the rule Windows programs read it back with: a backslash stands for
+# itself except in front of a double quote, so the backslashes right before a quote (the closing one too) are
+# doubled, and a quote inside the value gets one of its own. A value that ended in a backslash would otherwise take
+# the closing quote for its own and run on into the next argument.
+function ConvertTo-Argument([string]$value) {
+    return '"' + (($value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+}
+
 # Runs keep_warm.py with these arguments, hidden; returns its standard output (UTF-8), or throws.
 function Invoke-KeepWarm([string[]]$arguments) {
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $Python
-    $psi.Arguments = (@($Script) + $arguments + $KwArgs | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
+    $psi.Arguments = (@($Script) + $arguments + $KwArgs | ForEach-Object { ConvertTo-Argument $_ }) -join ' '
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true

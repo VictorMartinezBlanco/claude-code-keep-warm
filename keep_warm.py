@@ -74,6 +74,9 @@ RELAY_HOOK = SCRIPT_DIR / "relay_hook.py"  # makes the relay's SendMessage carry
 # How a chat names the relay: RELAY_DIR's folder name and a short hex suffix ("keep-alive-c4"). A chat that merely runs
 # in a folder called keep-alive-something is not the relay.
 SENDER_RE = re.compile(r"keep-alive-[0-9a-f]{2,8}")
+# What a session id may hold (Claude Code's are UUIDs). An id goes into a file pattern (find_transcript) and into the
+# command line the tray builds, so a session file whose id holds anything else is not taken for a session's.
+SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 TEST_ENV = "CLAUDE_KEEP_WARM_TEST"    # "1": `chat`, `on` and `off` accept other state files (the tests)
 CONFIG = {}                           # the settings read_config could use, set by main()
 
@@ -1153,6 +1156,12 @@ def read_registry(path):
         return None
 
 
+def session_id(reg):
+    """The session id a session file carries, or None when it has none this script can use (SESSION_ID_RE)."""
+    sid = reg.get("sessionId")
+    return sid if isinstance(sid, str) and SESSION_ID_RE.fullmatch(sid) else None
+
+
 def live_chats(run, on, full_reads=True):
     """(registry entry, Chat) for every live session with a transcript. Every transcript gets a short read first (its
     last 512 KB of lines, request bodies aside): enough to see a usage-limit stop and, almost always, the start of the
@@ -1176,10 +1185,10 @@ def live_chats(run, on, full_reads=True):
             alive = session_liveness(reg, written)
             if alive == "dead":
                 continue
-            if not isinstance(reg.get("sessionId"), str):
+            sid = session_id(reg)
+            if sid is None:
                 run.unverified += 1  # of a running process, yet without a session id: not the format this script knows
                 continue
-            sid = reg["sessionId"]
             if alive != "live":
                 run.unverified += 1
                 run.unread.add(sid)  # open, for all we know: its choice must not be forgotten for this
@@ -2065,7 +2074,7 @@ def doctor_checks(args):
             state = session_liveness(reg, reg_file.stat().st_mtime)
         except OSError:
             continue  # gone meanwhile: its chat closed
-        if state == "live" and not isinstance(reg.get("sessionId"), str):
+        if state == "live" and session_id(reg) is None:
             state = "unverified"  # of a running session, yet without its id
         counts[state] += 1
         if state == "live":
