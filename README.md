@@ -136,7 +136,8 @@ says what is stopping every message, when something is.
 
 **Every chat starts on `auto`:** kept from 150k tokens of context, and only for as long as that is cheaper than
 letting the cache expire (see [Break-even](#break-even)). Touching its switch makes it yours until you close the chat:
-`on` keeps it whatever its size, `off` never.
+`on` keeps it whatever its size, `off` never. An `off` is remembered for 30 days after its chat was last seen open,
+so that a chat that comes back does not get messages again by itself.
 
 **From a terminal:**
 

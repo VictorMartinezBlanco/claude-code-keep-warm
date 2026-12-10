@@ -454,6 +454,22 @@ class Forget(Base):
         self.assertEqual(list(k.read_choices(p)), ["here"])
         self.assertIn("forgotten", self.log())
 
+    def test_an_off_is_kept_for_thirty_days_not_thirty_hours(self):
+        # Forgotten with the others, a chat switched off would be "auto" again when it comes back, and get messages.
+        self.assertEqual(k.FORGET_OFF_AWAKE_S, 30 * 24 * 3600)
+        p = Path(self.args.choices_file)
+        k.update_choices(p, lambda c: c.update({"no": {"keep": False, "at": 1.0}, "yes": {"keep": True, "at": 1.0}}))
+        self.run_.choices = k.read_choices(p)
+        k.forget_closed(self.run_, set(), awake_s=31 * 3600)
+        self.assertEqual(list(k.read_choices(p)), ["no"])  # the chat switched on was closed; the "off" stays
+        self.run_.choices = k.read_choices(p)
+        k.forget_closed(self.run_, set(), awake_s=28 * 24 * 3600)
+        self.assertIn("no", k.read_choices(p))
+        self.run_.choices = k.read_choices(p)
+        k.forget_closed(self.run_, set(), awake_s=24 * 3600)
+        self.assertEqual(k.read_choices(p), {})
+        self.assertIn("its choice (off) forgotten", self.log())
+
     def test_ten_minutes_missing_do_not_forget(self):
         # Reloading or restarting VS Code: a tab is not an open chat again until it is looked at.
         p = Path(self.args.choices_file)

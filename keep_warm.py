@@ -13,7 +13,7 @@ list of the tray icon (tray.ps1), with `chat on|off|auto`, or the chat runs `cha
     on     kept whatever its size, for as long as it stays open
     off    never
 A choice lasts until the chat closes: it is forgotten once the chat has been missing from the open chats for 30 hours
-of the PC awake. "Pause all" (the switch file, off) stops every message and keeps the choices.
+of the PC awake (an "off", for 30 days). "Pause all" (the switch file, off) stops every message and keeps the choices.
 
 Usage:
     pythonw keep_warm.py                        # one run (Task Scheduler starts it every minute)
@@ -91,6 +91,8 @@ MIN_CLAUDE = (2, 1, 295)        # from this version of Claude Code a hook can bl
                                 # relay_command); with an older one nothing is sent (relay_exact)
 FORGET_AWAKE_S = 30 * 3600      # a chosen chat missing from the open chats this long, PC awake, was closed. Long,
                                 # because after VS Code reloads a tab is not an open chat again until it is looked at
+FORGET_OFF_AWAKE_S = 30 * 24 * 3600  # ...and an "off" is kept this long: forgotten sooner, a chat that comes back
+                                # after a long weekend would get messages again, against its user's word
 RUN_EVERY_S = 60                # Task Scheduler's interval
 SLEEP_GAP_S = 150               # runs further apart than this: the PC slept (or was off) in between
 STALE_RUN_S = 180               # no run for this long: the scheduled task is not running, and the list says so
@@ -1912,7 +1914,8 @@ def usage_limits(chats, now=None):
 
 
 def forget_closed(run, live_sids, awake_s=RUN_EVERY_S):
-    """Drop the choice of a chat missing from the open chats for FORGET_AWAKE_S of the PC awake: it was closed.
+    """Drop the choice of a chat missing from the open chats for FORGET_AWAKE_S of the PC awake: it was closed (an
+    "off" only after FORGET_OFF_AWAKE_S: should the chat come back, it must not get messages again by itself).
     `awake_s`: the time awake since the previous run; runs stop while the PC sleeps, so a night asleep does not count.
     A chat that looks open but could not be read in this run (run.unread) is not missing."""
     absent = run.state["absent"]
@@ -1923,7 +1926,7 @@ def forget_closed(run, live_sids, awake_s=RUN_EVERY_S):
     for sid in run.choices:
         if sid not in live_sids and sid not in run.unread:
             absent[sid] = absent.get(sid, 0) + awake_s
-            if absent[sid] >= FORGET_AWAKE_S:
+            if absent[sid] >= (FORGET_AWAKE_S if run.choices[sid]["keep"] else FORGET_OFF_AWAKE_S):
                 gone.append(sid)
     if gone and not run.dry:
         update_choices(run.args.choices_file, lambda c: [c.pop(s, None) for s in gone])
