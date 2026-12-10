@@ -667,6 +667,19 @@ class RelayOutcome(unittest.TestCase):
         out = json.dumps({"type": "result", "is_error": True, "result": "API Error: connection failed"})
         self.assertEqual(k.relay_outcome(out, "", 1)[0], "failed")
 
+    def test_a_result_in_a_form_it_does_not_know_counts_as_sent_and_is_not_tried_again(self):
+        # Delivered, for all this script can tell: calling it a failure would send the message again a minute later
+        # and leave its answer unjudged.
+        for text in ("Message delivered to that session.", '{"delivered": true}', '["ok"]', '{"success": "yes"}'):
+            outcome, detail, _ = k.relay_outcome(self.stream(text), "", 0)
+            self.assertEqual(outcome, "sent", text)
+            self.assertTrue(detail.startswith(k.UNKNOWN_RESULT), text)
+        self.assertEqual(k.relay_outcome(self.stream("Could not deliver it.", is_error=True), "", 0)[0], "failed")
+        self.assertEqual(k.relay_outcome(self.stream("held: it will be reviewed before delivery"), "", 0)[0], "held")
+        known = k.relay_outcome(self.stream('{"success":true,"message":"in that session inbox"}'), "", 0)
+        self.assertEqual(known[0], "sent")
+        self.assertFalse(known[1].startswith(k.UNKNOWN_RESULT))
+
     def test_a_hook_that_failed_and_blocked_the_send_is_a_failure_with_its_reason(self):
         text = 'PreToolUse:SendMessage hook error: [python.exe relay_hook.py]: failed; blocking because onFailure is "block"'
         outcome, detail, _ = k.relay_outcome(self.stream(text, is_error=True), "", 0)
@@ -685,6 +698,14 @@ class RelayOutcome(unittest.TestCase):
         self.assertIn('no SendMessage result (exit 0): PreToolUse:ToolSearch hook error: [python.exe relay_hook.py]: failed; '
                       'blocking because onFailure is "block"', detail)
         self.assertNotIn("total_cost_usd", detail)
+        # The relay's own error, when it ended with one, is the reason: not a call that went wrong before it.
+        failed = events[:1] + [{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t0", "is_error": True,
+                                                                         "content": "No matching deferred tools found"}]}},
+                               {"type": "result", "is_error": True, "result": "Credit balance is too low", "total_cost_usd": 0.0}]
+        outcome, detail, _ = k.relay_outcome("\n".join(json.dumps(e) for e in failed), "", 1)
+        self.assertEqual(outcome, "failed")
+        self.assertIn("Credit balance is too low", detail)
+        self.assertNotIn("No matching deferred tools", detail)
         # A call that went wrong and a message that still went out: the message's own result decides.
         events[2:2] = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "SendMessage", "input": {}}]}},
                        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
@@ -697,6 +718,7 @@ class RelayHook(unittest.TestCase):
         e = dict(os.environ, **env)
         p = subprocess.run([sys.executable, str(ROOT / "relay_hook.py")], input=json.dumps(payload),
                            capture_output=True, text=True, env=e, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)  # any other exit code counts as the hook failing: the call is blocked
         return json.loads(p.stdout) if p.stdout.strip() else None
 
     def setUp(self):
@@ -1198,6 +1220,33 @@ class Sending(Base):
         rec = self.go()
         self.assertIn("held", rec["blocked_why"])
 
+    def test_an_error_in_the_relay_itself_is_a_failed_send_not_a_message_left_as_sent(self):
+        def boom(*a, **kw):
+            raise ValueError("embedded null character")
+        k.relay_exact = boom
+        rec = self.go()
+        self.assertNotIn("awaiting", rec)
+        self.assertEqual(rec["last_sent"], 0)
+        self.assertEqual(rec["fails"], 1)
+        self.assertIn("FAILED chat=s1-0000", self.log())
+        self.assertIn("relay error ValueError: embedded null character", self.log())
+        saved = json.loads(Path(self.args.state_file).read_text(encoding="utf-8"))["chats"][self.sid]
+        self.assertNotIn("awaiting", saved)  # nor on disk, where the list reads it
+
+    def test_an_address_that_is_not_a_text_is_not_a_chat_to_write_to(self):
+        for odd in (5, ["pipe"], {"path": "x"}, "", None):
+            self.reg["messagingSocketPath"] = odd
+            self.assertEqual(self.go(), {}, odd)  # nothing recorded for it, so nothing that looks sent
+            self.assertEqual(k.rows(self.run_, [(self.reg, self.c)], NOW), [], odd)
+        self.assertEqual(self.sent, [])
+        self.reg["messagingSocketPath"] = "pipe-1"
+        self.assertIn("awaiting", self.go())
+
+    def test_a_send_whose_result_was_not_recognised_says_so_in_the_log(self):
+        self.outcome = ("sent", k.UNKNOWN_RESULT + "Message delivered.", 0.001)
+        self.assertIn("awaiting", self.go())
+        self.assertIn("(result not recognised: Message delivered.)", self.log())
+
     def test_a_five_minute_chat_is_not_sent_to_and_the_log_says_why(self):
         self.c.cache_ttl = "5m"  # everything else in order: only its cache differs
         rec = self.go()
@@ -1426,6 +1475,7 @@ class RelayCommand(unittest.TestCase):
         self.assertEqual(opt("--tools"), "SendMessage,ListAgents,ToolSearch")
         self.assertIn("--no-session-persistence", cmd)
         self.assertEqual(opt("--disallowedTools"), "mcp__*")  # --tools alone leaves the user's MCP tools in
+        self.assertIn("--strict-mcp-config", cmd)  # and their servers are not even started
         hook = json.loads(opt("--settings"))["hooks"]["PreToolUse"][0]
         self.assertEqual(hook["matcher"], "*")
         self.assertEqual(len(hook["hooks"]), 1)
@@ -2390,6 +2440,24 @@ class Config(Base):
         self.assertEqual((outcome, cost), ("failed", None))
         self.assertIn("not found", detail)
         self.assertFalse((self.tmp / "keep-alive").exists())
+
+    def test_with_a_claude_code_too_old_for_the_hook_to_block_nothing_is_sent(self):
+        # Before MIN_CLAUDE a hook that fails cannot block the call: the relay is not even started.
+        for version, said in (((2, 1, 294), "Claude Code 2.1.294"), (None, "of a version it does not tell")):
+            with mock.patch.object(k, "find_claude", lambda: "C:\\x\\claude.exe"), \
+                    mock.patch.object(k, "claude_version", lambda path: version), \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("the relay must not start")):
+                outcome, detail, cost = k.relay_exact("uds:x", "t", "default", relay_dir=self.tmp / "keep-alive")
+            self.assertEqual((outcome, cost), ("failed", None), version)
+            self.assertIn(said, detail)
+            self.assertIn("needs 2.1.295 or later, so nothing is sent", detail)
+            self.assertFalse((self.tmp / "keep-alive").exists())
+        # From that version on the relay is started (here a program that is not there, so it does not get far).
+        with mock.patch.object(k, "find_claude", lambda: str(self.tmp / "no-claude.exe")), \
+                mock.patch.object(k, "claude_version", lambda path: k.MIN_CLAUDE):
+            outcome, detail, _ = k.relay_exact("uds:x", "t", "default", relay_dir=self.tmp / "keep-alive")
+        self.assertEqual(outcome, "failed")
+        self.assertIn("relay did not start", detail)
 
     def test_claude_version(self):
         done = lambda out: types.SimpleNamespace(stdout=out)

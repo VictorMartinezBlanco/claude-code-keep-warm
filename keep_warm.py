@@ -84,7 +84,7 @@ ENTRYPOINTS = {"claude-vscode", "cli"}  # the VS Code extension and the terminal
 WHERE = {"claude-vscode": "VS Code", "cli": "terminal"}
 FAMILIES = ("fable", "mythos", "opus", "sonnet", "haiku")
 MIN_CLAUDE = (2, 1, 295)        # from this version of Claude Code a hook can block the call when it fails (onFailure,
-                                # relay_command); messages between sessions on native Windows need 2.1.234
+                                # relay_command); with an older one nothing is sent (relay_exact)
 FORGET_AWAKE_S = 30 * 3600      # a chosen chat missing from the open chats this long, PC awake, was closed. Long,
                                 # because after VS Code reloads a tab is not an open chat again until it is looked at
 RUN_EVERY_S = 60                # Task Scheduler's interval
@@ -1162,6 +1162,13 @@ def session_id(reg):
     return sid if isinstance(sid, str) and SESSION_ID_RE.fullmatch(sid) else None
 
 
+def socket_path(reg):
+    """Where a session takes messages from other sessions, as its session file says it (Claude Code's own pipe for
+    it), or None: without one, or with one that is not a text, it is not a chat this script can write to."""
+    path = reg.get("messagingSocketPath")
+    return path if isinstance(path, str) and path else None
+
+
 def live_chats(run, on, full_reads=True):
     """(registry entry, Chat) for every live session with a transcript. Every transcript gets a short read first (its
     last 512 KB of lines, request bodies aside): enough to see a usage-limit stop and, almost always, the start of the
@@ -1421,6 +1428,13 @@ def relay_exact(address, text, mode, timeout=RELAY_TIMEOUT_S, relay_dir=None):
     claude = find_claude()
     if not claude:
         return "failed", "the Claude Code binary (claude.exe) was not found", None
+    # Before MIN_CLAUDE the hook cannot be told to block the call when it fails, and what such a version makes of
+    # the hook this relay hands it is not known: nothing is sent with one, rather than a message nothing pins.
+    version = claude_version(claude)
+    if version is None or version < MIN_CLAUDE:
+        found = "of a version it does not tell" if version is None else ".".join(map(str, version))
+        return "failed", (f"Claude Code {found} ({claude}): the relay needs {'.'.join(map(str, MIN_CLAUDE))} or "
+                          "later, so nothing is sent"), None
     relay_dir = Path(relay_dir or RELAY_DIR)
     text_file = relay_dir / "message.txt"
     try:
@@ -1470,13 +1484,18 @@ def relay_command(claude, address, text, mode, text_file):
         "--no-session-persistence",
         "--tools", "SendMessage,ListAgents,ToolSearch",
         "--allowedTools", "SendMessage", "ListAgents", "ToolSearch",
-        "--disallowedTools", "mcp__*",  # --tools leaves the user's MCP tools in: the relay has no use for them
+        # --tools leaves the user's MCP tools in, and their servers would be started for every relay: it has no use
+        # for either.
+        "--disallowedTools", "mcp__*", "--strict-mcp-config",
         "--output-format", "stream-json", "--verbose",
         "--", RELAY_PROMPT.format(address=address, text=text),
     ]
     env = clean_env()
     env.update(KEEP_ALIVE_RELAY_TO=address, KEEP_ALIVE_RELAY_TEXT_FILE=str(text_file))
     return cmd, env
+
+
+UNKNOWN_RESULT = "result not recognised: "  # how the detail of such a 'sent' starts (relay_outcome); check_chat logs it
 
 
 def relay_outcome(stdout, stderr, returncode):
@@ -1516,19 +1535,26 @@ def relay_outcome(stdout, stderr, returncode):
                                                r"usage limit|rate.?limit|weekly limit",
                                                str(final.get("result", "")) + tail, re.I):
             return "limit", f"relay hit the usage limit: {str(final.get('result', ''))[:150]}", cost
-        # Why no message went out, when the relay was told: the reason a call of its own was refused says more than
-        # the end of what it printed.
-        return "failed", f"no SendMessage result (exit {returncode}): {refused[-1][:200] if refused else tail}", cost
+        # Why no message went out: the relay's own error when it ended with one; else the reason one of its calls
+        # was refused (its hook failing and blocking ToolSearch, say); else the end of what it printed.
+        said = " ".join(str(final.get("result") or "").split())
+        why = said[:200] if final.get("is_error") and said else refused[-1][:200] if refused else tail
+        return "failed", f"no SendMessage result (exit {returncode}): {why}", cost
     is_error, content = results[-1]
     detail = content.replace("\n", " ")[:200]
     try:  # raw_decode tolerates text after the JSON object
-        success = json.JSONDecoder().raw_decode(content.strip())[0].get("success") is True
+        success = json.JSONDecoder().raw_decode(content.strip())[0].get("success")
     except (ValueError, AttributeError):
-        success = False
-    if is_error or not success:
+        success = None
+    if is_error or success is False:
         return "failed", detail, cost
     if re.search(r"\bheld\b|reviewed before delivery", content, re.I):
         return "held", detail, cost
+    if success is not True:
+        # Not an error, and not the result this script knows (a format change?): the message may well have gone
+        # out. Counted as sent, so that it is not sent again a minute later and its answer is judged like any other
+        # (no answer in REPLY_WAIT_S leaves the chat alone).
+        return "sent", UNKNOWN_RESULT + detail, cost
     return "sent", detail, cost
 
 
@@ -1572,7 +1598,7 @@ def check_chat(run, reg, chat):
     sid, args = reg["sessionId"], run.args
     if args.only and not any(sid.startswith(prefix) for prefix in args.only.split(",")):
         return
-    if reg.get("entrypoint") not in ENTRYPOINTS or not reg.get("messagingSocketPath") or not chat.full:
+    if reg.get("entrypoint") not in ENTRYPOINTS or not socket_path(reg) or not chat.full:
         return
     mode, _ = run.mode(sid)
     if mode == "off":
@@ -1676,8 +1702,11 @@ def check_chat(run, reg, chat):
     run.state["last_run"] = now  # a relay can take a minute: the list must not take the task for stopped meanwhile
     if not run.save_state():  # recorded before sending, so a crash can never cause a resend storm
         return undo()
-    outcome, detail, cost = relay_exact("uds:" + reg["messagingSocketPath"], KEEP_ALIVE_TEXT,
-                                        last_permission_mode(chat.entries))
+    try:
+        outcome, detail, cost = relay_exact("uds:" + socket_path(reg), KEEP_ALIVE_TEXT,
+                                            last_permission_mode(chat.entries))
+    except Exception as e:  # whatever it was, no message went out: it must not stay recorded as sent
+        outcome, detail, cost = "failed", f"relay error {type(e).__name__}: {e}", None
     run.state["notes"].pop(sid, None)
     run.state["note_at"].pop(sid, None)
     run.count_today(usd=cost)
@@ -1687,7 +1716,7 @@ def check_chat(run, reg, chat):
         rec.pop("fails", None)
         rec.pop("fails_call", None)
         run.count_today(sent=1)
-        run.log(f"sent {line} relay={relay}")
+        run.log(f"sent {line} relay={relay}" + (f" ({detail})" if detail.startswith(UNKNOWN_RESULT) else ""))
     else:
         undo()
         if outcome == "held":
@@ -1853,7 +1882,7 @@ def rows(run, chats, now=None):
     """The list, switched-on chats first, the most recently used first within each group."""
     out = []
     for reg, chat in chats:
-        if reg.get("entrypoint") not in ENTRYPOINTS or not reg.get("messagingSocketPath"):
+        if reg.get("entrypoint") not in ENTRYPOINTS or not socket_path(reg):
             continue
         try:
             out.append(row(run, reg, chat, now))
@@ -2000,7 +2029,7 @@ def command_chat(args):
         return 1
     reg, chat = found[0]
     sid = reg["sessionId"]
-    if reg.get("entrypoint") not in ENTRYPOINTS or not reg.get("messagingSocketPath"):
+    if reg.get("entrypoint") not in ENTRYPOINTS or not socket_path(reg):
         print(f"chat {short(sid)} is not a chat of VS Code or the terminal: it cannot get messages")
         return 1
     itself = len(args.rest) < 2
@@ -2054,8 +2083,8 @@ def doctor_checks(args):
         add("problem", f"`{claude} --version` printed no version")
     elif version < MIN_CLAUDE:
         add("problem", f"Claude Code {'.'.join(map(str, version))} ({claude}): this tool needs "
-                       f"{'.'.join(map(str, MIN_CLAUDE))} or later (in an older one the relay's hook does not block "
-                       "the message when it fails)")
+                       f"{'.'.join(map(str, MIN_CLAUDE))} or later, and sends nothing with an older one (the relay's "
+                       "hook could not block the message when the hook itself fails)")
     else:
         add("ok", f"Claude Code {'.'.join(map(str, version))} ({claude})")
     # The session registry
@@ -2079,14 +2108,14 @@ def doctor_checks(args):
         counts[state] += 1
         if state == "live":
             live.append(reg)
-    chats = [r for r in live if r.get("entrypoint") in ENTRYPOINTS and r.get("messagingSocketPath")]
+    chats = [r for r in live if r.get("entrypoint") in ENTRYPOINTS and socket_path(r)]
     if sessions.is_dir():
         add("ok", f"{sum(counts.values())} session file(s): {counts['live']} open now, of them {len(chats)} chat(s) of "
                   f"VS Code or the terminal; {counts['dead']} left by closed sessions")
     if counts["unverified"] or counts["unreadable"]:
         add("problem", f"{counts['unverified'] + counts['unreadable']} session file(s) cannot be read or matched to "
                        "their process: Claude Code's session format may have changed, and those chats get no message")
-    mute = [r for r in live if r.get("entrypoint") in ENTRYPOINTS and not r.get("messagingSocketPath")]
+    mute = [r for r in live if r.get("entrypoint") in ENTRYPOINTS and not socket_path(r)]
     if mute:
         add("problem", f"{len(mute)} open chat(s) have no messaging address in their session file: messages between "
                        "sessions are off there, or the format changed")
