@@ -26,17 +26,19 @@ everything.
 
 ## Why it saves
 
-What coming back to a cold chat costs, against one keep-alive message (API prices, used here only to compare: on a
-subscription you pay in usage limits, not dollars):
+What coming back to a cold chat costs on top of coming back to a warm one (its cache is written again instead of
+read), against one keep-alive message (API prices, used here only to compare: on a subscription you pay in usage
+limits, not dollars):
 
-| Chat of 300k tokens | Rewriting an expired cache | One keep-alive message |
+| Chat of 300k tokens | Extra cost of an expired cache | One keep-alive message |
 |---|---|---|
 | Opus 5.5 | about $2.3 | about $0.07 |
 | Fable 5.2 | about $4.7 | about $0.07 |
 | Sonnet 5.5 | about $1.2 | about $0.03 |
 
-Reading the cache costs the same in Opus and Fable, so the message costs about the same in both; the rewrite is twice
-as expensive in Fable. The Opus and Fable figures were measured; Sonnet's are worked out from the price list.
+Reading the cache costs the same in Opus 5.5 and Fable 5.2, so the message costs about the same in both; the rewrite
+is twice as expensive in Fable 5.2. The Opus and Fable figures were measured; Sonnet's are worked out from the price
+list.
 
 Measured with an earlier version of this tool, on one developer's machine, over two weeks of normal work (Opus and
 Fable chats, most of them between 150k and 600k tokens):
@@ -57,16 +59,19 @@ $0.002.
 - **Windows 10 or 11**, signed in. The PC must be awake: see [Limits](#limits).
 - **Python 3.9 or later**, from python.org or `winget install Python.Python.3.12` (it needs `pythonw.exe`; nothing to
   `pip install`).
-- **Claude Code 2.1.234 or later** (messages between sessions on Windows). The earlier version of this tool ran
-  daily with 2.1.327 to 2.1.339, in the terminal and in the VS Code extension. This one was checked against those
-  chats, and its message was tried on terminal chats of 2.1.327, in Opus 5.5 and Sonnet 5.5.
+- **Claude Code 2.1.295 or later.** Messages between sessions on Windows need 2.1.234; from 2.1.295 the hook of the
+  relay can stop the message when the hook itself fails (see [Security](#security)). The earlier version of this
+  tool ran daily with 2.1.327 to 2.1.339, in the terminal and in the VS Code extension. This one was checked against
+  those chats, its message was tried on terminal chats of 2.1.327, in Opus 5.5 and Sonnet 5.5, and its relay's hook
+  on 2.1.341.
 - **A one-hour prompt cache.** Claude Code asks for it by default only on a Claude subscription, within the plan's
   included usage. With an API key, on extra usage or through a cloud provider the default is a 5-minute cache, and a
   message every hour cannot keep that warm: the tool sees which cache each chat writes and sends nothing to those.
   See [prompt caching in Claude Code](https://code.claude.com/docs/en/prompt-caching) for how to choose the cache.
 - **`"idleCompaction": false` in `~/.claude/settings.json`** (Claude Code 2.1.290 and later). Otherwise Claude Code
-  compacts a long chat by itself about 55 minutes after its last call, and what gets kept warm is only the summary.
-  The installer does not edit your settings: add the line yourself.
+  compacts a long chat that has been left alone by itself, shortly before its cache's hour is up (it was seen to do
+  so some 55 minutes after the last call, before the keep-alive message is due), and what gets kept warm is only the
+  summary. The installer does not edit your settings: add the line yourself.
 
   ```json
   {
@@ -147,8 +152,10 @@ python keep_warm.py doctor               # check the setup; reads only
 ### Optional: asking a chat to keep itself warm
 
 A chat can switch itself on when you tell it to ("keep your cache warm while I am away"). It runs `chat on` with no
-id, and the script accepts that only when the last message the chat got was typed by you: another session cannot
-switch a chat on. To set it up, add a line to your `~/.claude/CLAUDE.md`:
+id, and the script accepts that only when the last message the chat got was typed by you: a message from another
+session cannot make a chat switch itself on through the rule below. That guards the rule, not your machine: a
+session you allow to run any command can switch chats as you can from a terminal. What is sent stays the one fixed
+message. To set it up, add a line to your `~/.claude/CLAUDE.md`:
 
 ```
 If I ask you to keep your cache warm, run `python "C:\path\to\claude-code-keep-warm\keep_warm.py" chat on`
@@ -203,8 +210,8 @@ them too.
 - The value must be a folder name Windows accepts as it stands: with one that ends in a space or a dot, or that
   holds a stray quote, the tool does not work. `setx CLAUDE_KEEP_WARM_HOME "D:\my folder\"` leaves such a quote at
   the end (the closing `\"`): write it without the last backslash.
-- Give the tool a folder of its own: a `config.json` of some other program in it would count as the tool's, and stop
-  it.
+- Give the tool a folder of its own, which only you can write to (see [Security](#security)): a `config.json` of
+  some other program in it would count as the tool's, and stop it.
 - The installer refuses to go on when the console it runs in has another value than the account. The uninstaller
   then still removes the tasks, and leaves the state folder alone.
 
@@ -241,9 +248,10 @@ so.
   off)`.
 - **A chat in the middle of a turn or waiting for a permission cannot be kept**: a message would only queue up behind
   the turn, and no model call would renew the cache.
-- **A chat started from inside another chat is invisible.** A Claude Code process launched from a chat's own shell
-  inherits its `CLAUDE*` environment variables and does not register as a session of its own, so it is not in the
-  list. Open chats yourself, or clear those variables first.
+- **A chat started from inside another chat may be invisible.** A Claude Code process launched from a chat's own
+  shell inherits its `CLAUDE*` environment variables; depending on its version, Claude Code then does not save that
+  session's transcript, and a chat without a transcript is not in the list. Open chats yourself, or clear those
+  variables first.
 - **During a usage limit nothing can be done**: every call is refused, and the caches expire after their hour.
 - **Each message shows in the chat** (two lines an hour) and adds a few hundred tokens of context.
 - **Your `Stop` and notification hooks run on each "ok"** like on any other turn. If a hook plays a sound or sends a
@@ -272,6 +280,7 @@ sending**, not send blindly, and say so:
 | The record of a model call in the transcript | Nothing is sent to that chat | Its row: `no request records in its transcript`; the log; `doctor` |
 | How a message and its answer are stored | The answer is not recognised and that chat is left alone | Its row: `left alone: its answer to the message was not recognised`; the log |
 | Messages between sessions | The relay fails; it is tried twice per idle spell | Its row: `the relay failed 2 times`; `FAILED` lines in the log |
+| The relay's own hook (it cannot start, it crashes) | The relay sends nothing; it is tried twice per idle spell | The same row; the `FAILED` line holds `hook error` |
 | The scheduled task stops | Nothing is sent | A warning in the list, and `doctor` |
 
 It cannot notice everything: if a change made every open chat look closed with no trace of its process, the list
@@ -298,7 +307,40 @@ list, run `python keep_warm.py doctor`, and read the log (`Open log` in the list
 - **Sends:** nothing over the network by itself. The message goes to your own chat through a short headless
   `claude -p` on your machine, which uses your Claude Code login like any other session. It is started with the
   `CLAUDE*` variables your account has (a login token, a provider), read from the account itself, not with those of
-  a chat it may have been started from. A hook pins that call to the exact address and text chosen by the script, and denies it every other tool.
+  a chat it may have been started from. A hook pins that call to the exact address and text chosen by the script,
+  and denies it every other tool.
+
+## Security
+
+What installing this means on your machine, in one place:
+
+- **It runs code from this folder as you.** One scheduled task starts `keep_warm.py` every minute with your own
+  rights (no administrator); the other starts `tray.ps1` at sign-in, with `-ExecutionPolicy Bypass` for that one
+  file. Whatever is in this folder is what runs: a `git pull` changes it without asking again, and so does anything
+  else that can write here. Read what you pull, and keep the folder where only you can write.
+- **It starts Claude Code by itself.** Each message is delivered by a headless `claude -p` (Haiku) under your
+  login. That relay runs in `bypassPermissions` mode when the chat it writes to is in that mode (Claude Code holds
+  a message whose sender is in another permission class), and in `auto` mode otherwise. In both it gets three tools
+  only (`SendMessage`, `ListAgents`, `ToolSearch`), no MCP tools, not your user settings or hooks, and a hook of
+  its own that rewrites its one `SendMessage` call to the address and the text the script chose and denies anything
+  else. The hook is started directly, with no shell in between, and marked to block the call when the hook itself
+  fails. That needs Claude Code 2.1.295: with an older one a hook that failed would let the relay model's own copy
+  of the message through, which is why `doctor` flags an older version.
+- **Which chats it writes to.** Only chats open on this machine, found through Claude Code's session files: the
+  address is always a local one. By default that is every chat of 150k tokens or more (`auto`), not only the ones
+  you picked: switch a chat off, or raise `min_context`, to have fewer. The text is always the one shown at the
+  top of this page. Nothing from your transcripts is sent anywhere, the relay included.
+- **What it trusts.** The files in its state folder: the switch, your choices, `config.json` (which can name the
+  program the relay runs) and the text file the hook reads the message from. Whoever can write there can switch
+  chats on, make the tool run another program or change the message. By default the folder is in your user
+  profile; if you move it with `CLAUDE_KEEP_WARM_HOME`, move it to a folder only you can write to, never a shared
+  one.
+- **What it cannot decide.** A chat answers a message from another session as it sees fit. The tool reads every
+  answer and leaves a chat alone as soon as one used a tool or went wrong (see
+  [When a chat gets a message](#when-a-chat-gets-a-message)), but it sees that after the fact.
+
+To look before anything is sent: `install.ps1 -Paused`, then `python keep_warm.py --dry-run` and
+`python keep_warm.py doctor`.
 
 ## Tests
 
@@ -307,6 +349,12 @@ python -m unittest discover -s tests                                         # t
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_powershell.ps1  # the list window (it flashes on
                                                                              # screen) and the installer's functions
 ```
+
+Both work on files of their own in a temporary folder, and the relay is replaced: no chat gets a message. What they
+do touch of yours, reading only: the `doctor` cases run your installed `claude --version` (no session, no model
+call), one case reads your account's environment variables, and the PowerShell tests look at the tool's own switch
+file and scheduled task when it is installed. With `-LiveChat <id>` the PowerShell tests also read your open
+sessions, to switch that chat off and on in a temporary choices file.
 
 ## Other systems
 
