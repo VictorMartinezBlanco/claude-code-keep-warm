@@ -888,7 +888,7 @@ class Commands(CommandsBase):
                             self.args.switch_file, "--config-file", self.args.config_file], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", env=e, timeout=60)
         self.assertEqual(p.returncode, 2, p.stdout)
-        self.assertIn("other state files only in the tests", p.stdout)
+        self.assertIn("--switch-file, --config-file: only in the tests", p.stdout)
 
     def test_chat_keeps_a_damaged_choices_file_aside_and_says_so(self):
         Path(self.args.choices_file).write_text("{broken", encoding="utf-8")
@@ -1028,6 +1028,32 @@ class Commands(CommandsBase):
         self.assertEqual(p.returncode, 2, p.stdout)
         self.assertEqual(target.read_text(encoding="utf-8"), "precious")
 
+    def test_the_options_of_the_tests_are_refused_outside_them_whatever_the_command(self):
+        # They name other files or change the timing: with them, whoever may run this script with arguments of
+        # their choice could overwrite a file, run the program another config.json names or message every chat.
+        # Both folders are moved here, so that a run this check failed to stop would still find no chat.
+        e = {kk: v for kk, v in os.environ.items() if kk not in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_KEEP_WARM_TEST")}
+        e.update(CLAUDE_CONFIG_DIR=str(self.tmp / "no claude"), CLAUDE_KEEP_WARM_HOME=str(self.tmp / "own"))
+        precious = self.tmp / "precious.json"
+        precious.write_text("precious", encoding="utf-8")
+
+        def run(*argv):
+            return subprocess.run([sys.executable, str(ROOT / "keep_warm.py"), *argv], capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", env=e, timeout=60)
+        for argv in (["--state-file", str(precious)], ["--log-file", str(precious)], ["--window", "0,99999"],
+                     ["--min-gap-min", "0"], ["doctor", "--config-file", str(precious)],
+                     ["doctor", "--settings-file", str(precious)], ["list", "--sessions-dir", self.args.sessions_dir],
+                     ["--dry-run", "--projects-dir", self.args.projects_dir],
+                     ["chat", "off", "abcdef12", "--choices-file", str(precious)], ["off", "--switch-file", str(precious)]):
+            p = run(*argv)
+            self.assertEqual(p.returncode, 2, argv)
+            self.assertIn(f"{argv[-2]}: only in the tests", p.stdout, argv)
+            self.assertEqual(precious.read_text(encoding="utf-8"), "precious", argv)
+        self.assertFalse((self.tmp / "own").exists())  # nothing ran far enough to write anything
+        # What a user's own command may carry is still taken.
+        for argv in (["--dry-run", "--only", "none", "--min-context", "100000"], ["list", "--json"], ["status"]):
+            self.assertEqual(run(*argv).returncode, 0, argv)
+
     def test_chat_unknown_id(self):
         p = self.cli("chat", "on", "ffffffff")
         self.assertEqual(p.returncode, 1)
@@ -1063,6 +1089,17 @@ class Misc(Base):
         self.assertEqual(len(r2.state["gaps"]), 30)
         self.assertIn("titles", r2.state)
 
+    def test_a_title_cut_in_the_middle_of_an_emoji_does_not_stop_the_state_from_being_saved(self):
+        half = "Notes " + chr(0xD83D)  # half a surrogate pair, as a title cut short leaves it: not UTF-8
+        self.run_.state["titles"]["s"] = half
+        self.run_.state["chats"]["s"] = {"last_sent": NOW}
+        self.assertTrue(self.run_.save_state())
+        self.assertNotIn("could not save", self.log())
+        r2 = k.Run(self.args)
+        r2.load_state()
+        self.assertEqual(r2.state["titles"]["s"], half)
+        self.assertTrue(Path(self.args.state_file).read_bytes().isascii())  # the tray reads it too
+
     def test_main_records_a_sleep_gap(self):
         st = Path(self.args.state_file)
         st.write_text(json.dumps({"last_run": NOW - 3600}), encoding="utf-8")
@@ -1070,7 +1107,7 @@ class Misc(Base):
                self.args.projects_dir, "--state-file", self.args.state_file, "--log-file", self.args.log_file,
                "--choices-file", self.args.choices_file, "--switch-file", self.args.switch_file,
                 "--config-file", self.args.config_file, "--settings-file", self.args.settings_file]
-        subprocess.run(cmd, capture_output=True, timeout=60)
+        subprocess.run(cmd, capture_output=True, timeout=60, env=dict(os.environ, CLAUDE_KEEP_WARM_TEST="1"))
         s = json.loads(st.read_text(encoding="utf-8"))
         self.assertEqual(len(s["gaps"]), 1)
         self.assertAlmostEqual(s["gaps"][0][0], NOW - 3600, delta=1)
@@ -1586,7 +1623,8 @@ class MainRun(Base):
         k.whole_title = lambda path: "t"
         sys.argv = argv
         try:
-            self.assertEqual(k.main(), 0)
+            with mock.patch.dict(os.environ, {k.TEST_ENV: "1"}):  # other files than the real ones: the tests' own
+                self.assertEqual(k.main(), 0)
         finally:
             sys.argv, k.live_chats, k.check_chat, k.forget_closed, k.whole_title = saved
         return json.loads(Path(self.args.state_file).read_text(encoding="utf-8"))
@@ -1699,7 +1737,8 @@ class MainRun(Base):
         real = (sys.argv, k.live_chats, k.check_chat)
         sys.argv, k.live_chats, k.check_chat, k.whole_title = argv, (lambda run, on, full_reads=True: chats), (lambda *a: None), title
         try:
-            self.assertEqual(k.main(), 0)
+            with mock.patch.dict(os.environ, {k.TEST_ENV: "1"}):
+                self.assertEqual(k.main(), 0)
         finally:
             (sys.argv, k.live_chats, k.check_chat), k.whole_title = real, saved
         state = json.loads(Path(self.args.state_file).read_text(encoding="utf-8"))
@@ -2230,7 +2269,7 @@ class FormatChanges(Base):
     def test_a_session_file_whose_id_is_not_an_id_is_not_taken_for_a_chat(self):
         # The id goes into a file pattern and into the command line the tray builds: only what an id can hold counts.
         good = self.with_transcript(self.session("1"))
-        bad = ("*", "../p/" + good, 'x" --state-file "y', "a b", "", "x" * 65, "caf" + chr(233))
+        bad = ("*", "../p/" + good, 'x" --state-file "y', "a b", "", "x" * 65, "caf" + chr(233), "-h", "--version", "_x")
         for n, sid in enumerate(bad, start=2):
             self.session(str(n), sessionId=sid)
         rows, warning = self.listed()

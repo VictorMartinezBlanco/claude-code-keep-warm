@@ -77,7 +77,8 @@ $Python = Find-Python
 # doubled, and a quote inside the value gets one of its own. A value that ended in a backslash would otherwise take
 # the closing quote for its own and run on into the next argument.
 function ConvertTo-Argument([string]$value) {
-    return '"' + (($value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+    # \z, not $: the very end of the value, which $ would also find in front of a last line break.
+    return '"' + (($value -replace '(\\*)"', '$1$1\"') -replace '(\\+)\z', '$1$1') + '"'
 }
 
 # Runs keep_warm.py with these arguments, hidden; returns its standard output (UTF-8), or throws.

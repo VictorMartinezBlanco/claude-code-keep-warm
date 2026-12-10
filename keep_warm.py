@@ -75,9 +75,13 @@ RELAY_HOOK = SCRIPT_DIR / "relay_hook.py"  # makes the relay's SendMessage carry
 # in a folder called keep-alive-something is not the relay.
 SENDER_RE = re.compile(r"keep-alive-[0-9a-f]{2,8}")
 # What a session id may hold (Claude Code's are UUIDs). An id goes into a file pattern (find_transcript) and into the
-# command line the tray builds, so a session file whose id holds anything else is not taken for a session's.
-SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
-TEST_ENV = "CLAUDE_KEEP_WARM_TEST"    # "1": `chat`, `on` and `off` accept other state files (the tests)
+# command line the tray builds, so a session file whose id holds anything else, or starts like an option ("-h"), is
+# not taken for a session's.
+SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+TEST_ENV = "CLAUDE_KEEP_WARM_TEST"    # "1": the options in TEST_OPTIONS are accepted (the tests)
+# The options that name other files or change the timing (main): of use to the tests only.
+TEST_OPTIONS = ("sessions_dir", "projects_dir", "settings_file", "state_file", "log_file", "choices_file", "switch_file",
+                "config_file", "window", "min_gap_min")
 CONFIG = {}                           # the settings read_config could use, set by main()
 
 ENTRYPOINTS = {"claude-vscode", "cli"}  # the VS Code extension and the terminal; SDK sessions are left alone
@@ -979,7 +983,9 @@ class Run:
             self.state["note_at"] = {k: v for k, v in self.state["note_at"].items() if k in self.state["notes"]}
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.state, indent=1, ensure_ascii=False), encoding="utf-8")
+            # ASCII only: a title cut in the middle of an emoji (half a surrogate pair) cannot be written as UTF-8,
+            # and the state would never be saved again while that chat stays open.
+            tmp.write_text(json.dumps(self.state, indent=1, ensure_ascii=True), encoding="utf-8")
             for _ in range(5):
                 try:
                     os.replace(tmp, self.state_file)
@@ -1990,12 +1996,6 @@ def command_list(args):
     return 0
 
 
-def default_files():
-    return {"choices_file": str(CHOICES_FILE), "log_file": str(LOG_FILE), "state_file": str(STATE_FILE),
-            "sessions_dir": str(CLAUDE_HOME / "sessions"), "projects_dir": str(CLAUDE_HOME / "projects"),
-            "switch_file": str(SWITCH_FILE)}
-
-
 def command_chat(args):
     """`chat on|off|auto [ID]`: the user's choice for one open chat. Without ID, the chat that runs it
     (CLAUDE_CODE_SESSION_ID): a chat asked to keep its cache warm switches itself on."""
@@ -2005,11 +2005,9 @@ def command_chat(args):
         print("usage: keep_warm.py chat on|off|auto [session id]  (without id: the chat running it)")
         return 2
     # An allow rule in Claude Code's settings may let a chat run `chat on` and `chat off` without review: no other
-    # files may be named (they would be overwritten), and from inside a chat "on" (which spends) only in a turn the
-    # user opened. The tray is not a chat: it drops the session id from the environment it passes on.
-    if os.environ.get(TEST_ENV) != "1" and any(getattr(args, k) != v for k, v in default_files().items()):
-        print(f"chat: other state files only in the tests ({TEST_ENV}=1)")
-        return 2
+    # files can be named (main refuses them outside the tests: they would be overwritten), and from inside a chat
+    # "on" (which spends) only in a turn the user opened. The tray is not a chat: it drops the session id from the
+    # environment it passes on.
     caller = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     run, chats = listing_run(args)
     if caller and action != "off":  # "auto" too: it can undo an "off" of the user's, and the chat is kept again
@@ -2025,7 +2023,9 @@ def command_chat(args):
             return 3
     found = [(reg, chat) for reg, chat in chats if str(reg.get("sessionId", "")).startswith(ident)]
     if len(found) != 1:
-        print(f"no open chat has the id {ident}" if not found else f"{len(found)} open chats start with {ident}")
+        # The first characters only, as everywhere else: the tray keeps this line in the log.
+        print(f"no open chat has the id {short(ident)}" if not found
+              else f"{len(found)} open chats start with {short(ident)}")
         return 1
     reg, chat = found[0]
     sid = reg["sessionId"]
@@ -2269,10 +2269,14 @@ def main():
     if msvcrt is None:
         print("keep_warm.py runs on Windows only for now (see the README).")
         return 1
+    # The options that name other files or change the timing are for the tests. Outside them they would let whoever
+    # can run this script with arguments of their choice (a chat, under a broad permission rule) overwrite a file,
+    # run the program another config.json names, or message every chat at once.
+    foreign = ["--" + name.replace("_", "-") for name in TEST_OPTIONS if getattr(args, name) != p.get_default(name)]
+    if foreign and os.environ.get(TEST_ENV) != "1":
+        print(f"{', '.join(foreign)}: only in the tests ({TEST_ENV}=1)")
+        return 2
     if args.command in ("on", "off"):
-        if args.switch_file != str(SWITCH_FILE) and os.environ.get(TEST_ENV) != "1":
-            print(f"on/off: another switch file only in the tests ({TEST_ENV}=1)")  # it would be overwritten
-            return 2
         set_switch(args.command == "on", args.switch_file)
     if args.command in ("on", "off", "status"):
         print("on" if switch_on(args.switch_file) else "off")

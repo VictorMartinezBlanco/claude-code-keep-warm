@@ -250,6 +250,8 @@ Ok 'argument: a backslash at the end is doubled, so the closing quote still clos
 Ok 'argument: a quote gets a backslash' ((ConvertTo-Argument 'a"b') -ceq '"a\"b"')
 Ok 'argument: backslashes before a quote are doubled first' ((ConvertTo-Argument 'a\"b') -ceq '"a\\\"b"')
 Ok 'argument: an empty value is still an argument' ((ConvertTo-Argument '') -ceq '""')
+Ok 'argument: a backslash before a last line break is not at the end, and stays single' ((ConvertTo-Argument ('x\' + "`n")) -ceq ('"x\' + "`n" + '"'))
+Ok 'the tray quotes every argument of keep_warm.py with it' ((Get-Function $Tray 'Invoke-KeepWarm') -like '*+ $arguments + $KwArgs | ForEach-Object { ConvertTo-Argument $_ }) -join*')
 if ($python) {
     # Round trip through a real program: what Python finds in sys.argv is what went in.
     $values = @('plain', 'two words', 'C:\dir with space\', 'a"b', 'a\"b', 'ends\\', 'x\" --state-file "C:\y', '"', '\')
