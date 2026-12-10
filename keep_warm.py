@@ -80,7 +80,8 @@ CONFIG = {}                           # the settings read_config could use, set 
 ENTRYPOINTS = {"claude-vscode", "cli"}  # the VS Code extension and the terminal; SDK sessions are left alone
 WHERE = {"claude-vscode": "VS Code", "cli": "terminal"}
 FAMILIES = ("fable", "mythos", "opus", "sonnet", "haiku")
-MIN_CLAUDE = (2, 1, 234)        # cross-session messaging on native Windows needs this version of Claude Code
+MIN_CLAUDE = (2, 1, 295)        # from this version of Claude Code a hook can block the call when it fails (onFailure,
+                                # relay_command); messages between sessions on native Windows need 2.1.234
 FORGET_AWAKE_S = 30 * 3600      # a chosen chat missing from the open chats this long, PC awake, was closed. Long,
                                 # because after VS Code reloads a tab is not an open chat again until it is looked at
 RUN_EVERY_S = 60                # Task Scheduler's interval
@@ -1443,8 +1444,12 @@ def relay_command(claude, address, text, mode, text_file):
     python = Path(sys.executable)
     if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").exists():
         python = python.with_name("python.exe")  # the hook answers on stdout
-    hook = f'"{python}" "{RELAY_HOOK}"'
-    settings = json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": hook}]}]}})
+    # The hook is started as a program with its one argument, not through a shell: no quoting to get wrong in a path,
+    # and no Git Bash to find. And a hook that fails in any way (it does not start, it crashes, it times out) blocks
+    # the call: nothing goes out rather than a message the hook did not pin. Claude Code lets the call through
+    # otherwise, and the relay's allow rule would then send whatever the relay model wrote.
+    hook = {"type": "command", "command": str(python), "args": [str(RELAY_HOOK)], "onFailure": "block"}
+    settings = json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}})
     cmd = [
         claude, "-p",
         # A sender in another permission class ("bypass" vs "prompting") gets its message held for review, so the
@@ -1456,6 +1461,7 @@ def relay_command(claude, address, text, mode, text_file):
         "--no-session-persistence",
         "--tools", "SendMessage,ListAgents,ToolSearch",
         "--allowedTools", "SendMessage", "ListAgents", "ToolSearch",
+        "--disallowedTools", "mcp__*",  # --tools leaves the user's MCP tools in: the relay has no use for them
         "--output-format", "stream-json", "--verbose",
         "--", RELAY_PROMPT.format(address=address, text=text),
     ]
@@ -1466,7 +1472,7 @@ def relay_command(claude, address, text, mode, text_file):
 
 def relay_outcome(stdout, stderr, returncode):
     """(outcome, detail, cost) of a relay, judged by the SendMessage tool result, not by the relay's own words."""
-    send_ids, results, cost, final = set(), [], None, {}
+    send_ids, results, refused, cost, final = set(), [], [], None, {}
     for line in (stdout or "").splitlines():
         try:
             event = json.loads(line)
@@ -1484,11 +1490,15 @@ def relay_outcome(stdout, stderr, returncode):
                 continue
             if b.get("type") == "tool_use" and b.get("name") == "SendMessage":
                 send_ids.add(b.get("id"))
-            elif b.get("type") == "tool_result" and b.get("tool_use_id") in send_ids:
+            elif b.get("type") == "tool_result":
                 content = b.get("content")
                 if isinstance(content, list):
                     content = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
-                results.append((bool(b.get("is_error")), str(content)))
+                if b.get("tool_use_id") in send_ids:
+                    results.append((bool(b.get("is_error")), str(content)))
+                elif b.get("is_error"):
+                    # Another call of the relay that was refused: its hook failed, say, and blocked ToolSearch.
+                    refused.append(" ".join(str(content).split()))
     if not results:
         tail = (stderr or stdout or "").strip()[-200:]
         if final.get("is_error") and re.search(r"hit your [\w'’ -]{0,30}(?:limit|budget)|limit reached|reached your|"
@@ -1497,7 +1507,9 @@ def relay_outcome(stdout, stderr, returncode):
                                                r"usage limit|rate.?limit|weekly limit",
                                                str(final.get("result", "")) + tail, re.I):
             return "limit", f"relay hit the usage limit: {str(final.get('result', ''))[:150]}", cost
-        return "failed", f"no SendMessage result (exit {returncode}): {tail}", cost
+        # Why no message went out, when the relay was told: the reason a call of its own was refused says more than
+        # the end of what it printed.
+        return "failed", f"no SendMessage result (exit {returncode}): {refused[-1][:200] if refused else tail}", cost
     is_error, content = results[-1]
     detail = content.replace("\n", " ")[:200]
     try:  # raw_decode tolerates text after the JSON object
@@ -2032,8 +2044,9 @@ def doctor_checks(args):
     elif version is None:
         add("problem", f"`{claude} --version` printed no version")
     elif version < MIN_CLAUDE:
-        add("problem", f"Claude Code {'.'.join(map(str, version))} ({claude}): messages between sessions need "
-                       f"{'.'.join(map(str, MIN_CLAUDE))} or later")
+        add("problem", f"Claude Code {'.'.join(map(str, version))} ({claude}): this tool needs "
+                       f"{'.'.join(map(str, MIN_CLAUDE))} or later (in an older one the relay's hook does not block "
+                       "the message when it fails)")
     else:
         add("ok", f"Claude Code {'.'.join(map(str, version))} ({claude})")
     # The session registry

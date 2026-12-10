@@ -667,6 +667,30 @@ class RelayOutcome(unittest.TestCase):
         out = json.dumps({"type": "result", "is_error": True, "result": "API Error: connection failed"})
         self.assertEqual(k.relay_outcome(out, "", 1)[0], "failed")
 
+    def test_a_hook_that_failed_and_blocked_the_send_is_a_failure_with_its_reason(self):
+        text = 'PreToolUse:SendMessage hook error: [python.exe relay_hook.py]: failed; blocking because onFailure is "block"'
+        outcome, detail, _ = k.relay_outcome(self.stream(text, is_error=True), "", 0)
+        self.assertEqual(outcome, "failed")
+        self.assertIn("blocking because onFailure", detail)
+
+    def test_a_call_refused_before_the_send_says_why_no_message_went_out(self):
+        # The hook could not even start, and blocked the relay's first call (ToolSearch): there is no SendMessage at
+        # all. The log gets that reason, not the end of what the relay printed.
+        text = 'PreToolUse:ToolSearch hook error: [python.exe relay_hook.py]: failed;\nblocking because onFailure is "block"'
+        events = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t0", "name": "ToolSearch", "input": {}}]}},
+                  {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t0", "is_error": True, "content": text}]}},
+                  {"type": "result", "is_error": False, "result": "I could not send it.", "total_cost_usd": 0.002}]
+        outcome, detail, cost = k.relay_outcome("\n".join(json.dumps(e) for e in events), "", 0)
+        self.assertEqual((outcome, cost), ("failed", 0.002))
+        self.assertIn('no SendMessage result (exit 0): PreToolUse:ToolSearch hook error: [python.exe relay_hook.py]: failed; '
+                      'blocking because onFailure is "block"', detail)
+        self.assertNotIn("total_cost_usd", detail)
+        # A call that went wrong and a message that still went out: the message's own result decides.
+        events[2:2] = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "SendMessage", "input": {}}]}},
+                       {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
+                                                                 "content": '{"success":true,"message":"in that session inbox"}'}]}}]
+        self.assertEqual(k.relay_outcome("\n".join(json.dumps(e) for e in events), "", 0)[0], "sent")
+
 
 class RelayHook(unittest.TestCase):
     def hook(self, payload, env):
@@ -1401,10 +1425,17 @@ class RelayCommand(unittest.TestCase):
         self.assertEqual(opt("--setting-sources"), "project")  # the user's own settings, and so their hooks, stay out
         self.assertEqual(opt("--tools"), "SendMessage,ListAgents,ToolSearch")
         self.assertIn("--no-session-persistence", cmd)
+        self.assertEqual(opt("--disallowedTools"), "mcp__*")  # --tools alone leaves the user's MCP tools in
         hook = json.loads(opt("--settings"))["hooks"]["PreToolUse"][0]
         self.assertEqual(hook["matcher"], "*")
-        self.assertIn("relay_hook.py", hook["hooks"][0]["command"])
-        self.assertNotIn("pythonw", hook["hooks"][0]["command"].lower())
+        self.assertEqual(len(hook["hooks"]), 1)
+        command = hook["hooks"][0]
+        # Started as a program with its one argument (no shell reads the two paths), and blocking when it fails.
+        self.assertEqual(command["type"], "command")
+        self.assertTrue(Path(command["command"]).is_absolute())
+        self.assertNotIn("pythonw", Path(command["command"]).name.lower())  # the hook answers on stdout
+        self.assertEqual(command["args"], [str(k.RELAY_HOOK)])
+        self.assertEqual(command["onFailure"], "block")
         self.assertEqual(cmd[-2], "--")
         self.assertIn("uds:pipe-1", cmd[-1])
         self.assertIn(k.KEEP_ALIVE_TEXT, cmd[-1])
@@ -2496,8 +2527,9 @@ class Doctor(CommandsBase):
         self.assertIn("was not found", self.problems(claude=None))
         self.assertIn("printed no version", self.problems(version=None))
         self.assertIn("Claude Code 2.1.200", self.problems(version=(2, 1, 200)))
-        self.assertIn("need 2.1.234 or later", self.problems(version=(2, 1, 200)))
-        self.assertEqual(self.problems(version=(2, 1, 234)), "")
+        self.assertIn("needs 2.1.295 or later", self.problems(version=(2, 1, 200)))
+        self.assertIn("Claude Code 2.1.294", self.problems(version=(2, 1, 294)))  # messages work there; the hook's block does not
+        self.assertEqual(self.problems(version=(2, 1, 295)), "")
         self.assertEqual(self.problems(version=(3, 0, 0)), "")
 
     def test_the_task_not_running(self):
